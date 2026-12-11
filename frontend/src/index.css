@@ -1,0 +1,104 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --color-bg: #090e1a;
+  --color-surface: #11192b;
+  --color-card: #172136;
+  --color-border: #2c3a54;
+  --color-accent: #22c55e;
+  --color-cyan: #38bdf8;
+  --scrollbar-thumb: #475569;
+  --scrollbar-track: #0f172a;
+
+  accent-color: var(--color-accent);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--color-bg);
+}
+
+/* Native <dialog> modal scroll containment & backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  border: none;
+  max-width: min(96vw, 1280px);
+  max-height: 94vh;
+  overflow: visible;
+}
+
+dialog::backdrop {
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Semantic responsive table container */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.table-wrapper table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+/* React Flow dark theme adjustments */
+.react-flow__controls button {
+  background-color: #172136 !important;
+  color: #e2e8f0 !important;
+  border-color: #334155 !important;
+}
+.react-flow__controls button:hover {
+  background-color: #23304d !important;
+}
+.react-flow__minimap {
+  background-color: #0d1424 !important;
+  border: 1px solid #2c3a54;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

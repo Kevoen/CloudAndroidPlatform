@@ -1,0 +1,273 @@
+name: Release & Publish Images
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      force_rebuild_redroid:
+        description: "强制重新构建 Redroid Full/Lite 镜像（即使 GHCR 上已存在）"
+        type: boolean
+        required: false
+        default: false
+      redroid_android_version:
+        description: "Redroid 基础 Android 版本"
+        type: string
+        required: false
+        default: "12.0.0_64only"
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+
+env:
+  REGISTRY: ghcr.io
+  DEFAULT_REDROID_VERSION: "12.0.0_64only"
+
+jobs:
+  ci-test:
+    name: Backend Test & Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies & run pytest
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          python -m pytest -v
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies & verify build
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+  build-app:
+    name: Build & Push ${{ matrix.component }}
+    needs: [ci-test]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: backend
+            context: ./backend
+            dockerfile: ./backend/Dockerfile
+          - component: frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: vars
+        run: |
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          echo "image=${REGISTRY}/${REPO_LOWER}-${{ matrix.component }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) || github.event_name == 'workflow_dispatch' }}
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Build and push ${{ matrix.component }} (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  build-redroid:
+    name: Ensure Redroid (${{ matrix.variant }})
+    needs: [ci-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: full
+            flags: "-mtg -n -m"
+            suffix: "mindthegapps_ndk_magisk"
+          - variant: lite
+            flags: "-n -m"
+            suffix: "ndk_magisk"
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check whether Redroid image already exists on GHCR
+        id: check
+        env:
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild_redroid || 'false' }}
+          ANDROID_VER: ${{ github.event.inputs.redroid_android_version || env.DEFAULT_REDROID_VERSION }}
+        run: |
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          IMAGE_REF="${REGISTRY}/${REPO_LOWER}-redroid:${ANDROID_VER}_${{ matrix.suffix }}"
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "android_ver=${ANDROID_VER}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${FORCE_REBUILD}" != "true" ]] && docker manifest inspect "${IMAGE_REF}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Redroid image ${IMAGE_REF} already exists on GHCR; skipping rebuild."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Redroid image ${IMAGE_REF} will be built (force=${FORCE_REBUILD})."
+          fi
+
+      - name: Free runner disk space for Android image build
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost
+          df -h
+
+      - name: Install redroid-script dependencies
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            lzip \
+            p7zip-full \
+            unzip \
+            python3-pip \
+            python3-venv
+
+      - name: Build and push Redroid ${{ matrix.variant }} image
+        if: steps.check.outputs.exists == 'false'
+        env:
+          IMAGE_REF: ${{ steps.check.outputs.image_ref }}
+          ANDROID_VER: ${{ steps.check.outputs.android_ver }}
+        run: |
+          git clone --depth 1 https://github.com/ayasa520/redroid-script.git /tmp/redroid-script
+          cd /tmp/redroid-script
+          python3 -m venv .venv
+          source .venv/bin/activate
+          pip install --no-cache-dir -r requirements.txt
+
+          # Generate Dockerfile and build base customized Redroid image
+          python3 redroid.py -a "${ANDROID_VER}" ${{ matrix.flags }} -c docker
+
+          # Re-tag from build cache with OCI source label so GHCR links package to this repository
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.description=CloudAndroid Redroid ${ANDROID_VER} (${{ matrix.variant }})" \
+            -t "${IMAGE_REF}" .
+
+          docker push "${IMAGE_REF}"
+
+  github-release:
+    name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-app, build-redroid]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare 1Panel deployment assets for this release
+        id: prep
+        env:
+          ANDROID_VER: ${{ github.event.inputs.redroid_android_version || env.DEFAULT_REDROID_VERSION }}
+        run: |
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
+          PREFIX="${REGISTRY}/${REPO_LOWER}"
+          TAG="${GITHUB_REF_NAME}"
+
+          mkdir -p release-assets
+          sed \
+            -e "s|ghcr.io/YOUR_GITHUB_USER/cloudandroidpalfrom|${PREFIX}|g" \
+            -e "s|\${APP_TAG:-latest}|\${APP_TAG:-${TAG}}|g" \
+            -e "s|12.0.0_64only|${ANDROID_VER}|g" \
+            deploy/docker-compose.1panel.yml > release-assets/docker-compose.1panel.yml
+
+          cp deploy/init-host-binder.sh release-assets/init-host-binder.sh
+
+          echo "prefix=${PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "android_ver=${ANDROID_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-assets/docker-compose.1panel.yml
+            release-assets/init-host-binder.sh
+          body: |
+            ## CloudAndroid Platform `${{ steps.prep.outputs.tag }}`
+
+            ### 发布的容器镜像 (`linux/amd64`)
+            - **Backend**: `${{ steps.prep.outputs.prefix }}-backend:${{ steps.prep.outputs.tag }}`
+            - **Frontend**: `${{ steps.prep.outputs.prefix }}-frontend:${{ steps.prep.outputs.tag }}`
+            - **Redroid Full (Play + libndk + Magisk)**: `${{ steps.prep.outputs.prefix }}-redroid:${{ steps.prep.outputs.android_ver }}_mindthegapps_ndk_magisk`
+            - **Redroid Lite (libndk + Magisk)**: `${{ steps.prep.outputs.prefix }}-redroid:${{ steps.prep.outputs.android_ver }}_ndk_magisk`
+
+            ### 1Panel 编排部署 / 升级步骤
+            1. **首次部署宿主机内核初始化（仅需一次）**：在服务器 SSH 执行附件中的 `init-host-binder.sh` 开启 `binder_linux`。
+            2. **1Panel 容器编排**：复制附件中的 `docker-compose.1panel.yml` 到 1Panel「容器 → 编排 → 创建编排」，修改环境变量中的 `ADMIN_PASSWORD` 与 `JWT_SECRET` 后启动。
+            3. **升级版本**：在 1Panel 对应编排中将 `APP_TAG` 改为 `${{ steps.prep.outputs.tag }}`（或保持 `latest` 并勾选重新拉取镜像）重建即可。

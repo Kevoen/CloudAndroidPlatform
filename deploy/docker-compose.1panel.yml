@@ -1,0 +1,74 @@
+# ==============================================================================
+# CloudAndroid Platform - 1Panel Docker Compose 编排模板
+#
+# 使用方式：
+# 1. 首次在服务器 SSH 运行 deploy/init-host-binder.sh 开启 binder_linux 内核模块。
+# 2. 在 1Panel「容器 -> 编排 -> 创建编排」粘贴本文件内容。
+# 3. 在 1Panel 编排的「环境变量」框中填写（务必修改密码与密钥）：
+#      ADMIN_USERNAME=admin
+#      ADMIN_PASSWORD=请替换为强密码
+#      JWT_SECRET=请替换为至少32位随机字符串
+#      # 如直接复制仓库原文件（非 GitHub Release 附件），还需指定你的仓库前缀：
+#      # IMAGE_PREFIX=ghcr.io/<你的github用户名小写>/<仓库名小写>
+#      # APP_TAG=latest
+# 4. 在 1Panel「网站 -> 反向代理」将域名反代至 http://127.0.0.1:8080 并开启 HTTPS
+#    （记得在反代配置中开启 WebSocket、proxy_buffering off 与 client_max_body_size 512m）。
+# ==============================================================================
+
+services:
+  backend:
+    image: ${IMAGE_PREFIX:-ghcr.io/YOUR_GITHUB_USER/cloudandroidpalfrom}-backend:${APP_TAG:-latest}
+    container_name: cloudandroid-backend
+    restart: unless-stopped
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32-chars-minimum}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-1440}
+      DEVICE_DRIVER: redroid
+      DOCKER_NETWORK: cloudandroid_net
+      DATABASE_URL: sqlite+aiosqlite:////app/db/cloudandroid.db
+      # 注意：HOST_DATA_ROOT 必须与下方 /app/phone_data 挂载的宿主机绝对路径完全一致
+      HOST_DATA_ROOT: ${HOST_ROOT:-/opt/cloudandroid}/data
+      DATA_ROOT: /app/phone_data
+      APKS_ROOT: /app/apks
+      SCREENSHOTS_ROOT: /app/screenshots
+      SCRCPY_SERVER_PATH: /app/builtin_assets/scrcpy-server.jar
+      SCRCPY_SERVER_VERSION: "2.7"
+      REDROID_IMAGE_FULL: ${IMAGE_PREFIX:-ghcr.io/YOUR_GITHUB_USER/cloudandroidpalfrom}-redroid:${REDROID_VERSION:-12.0.0_64only}_mindthegapps_ndk_magisk
+      REDROID_IMAGE_LITE: ${IMAGE_PREFIX:-ghcr.io/YOUR_GITHUB_USER/cloudandroidpalfrom}-redroid:${REDROID_VERSION:-12.0.0_64only}_ndk_magisk
+      REDROID_IMAGE_VANILLA: redroid/redroid:${REDROID_VERSION:-12.0.0_64only}-latest
+      REDROID_DEFAULT_GPU_MODE: ${REDROID_DEFAULT_GPU_MODE:-guest}
+      REDROID_DEFAULT_WIDTH: ${REDROID_DEFAULT_WIDTH:-720}
+      REDROID_DEFAULT_HEIGHT: ${REDROID_DEFAULT_HEIGHT:-1280}
+      REDROID_DEFAULT_DPI: ${REDROID_DEFAULT_DPI:-320}
+      REDROID_DEFAULT_FPS: ${REDROID_DEFAULT_FPS:-20}
+      REDROID_DEFAULT_MEM_MB: ${REDROID_DEFAULT_MEM_MB:-2304}
+      REDROID_DEFAULT_CPU_CORES: ${REDROID_DEFAULT_CPU_CORES:-2.0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOST_ROOT:-/opt/cloudandroid}/data:/app/phone_data
+      - ${HOST_ROOT:-/opt/cloudandroid}/apks:/app/apks
+      - ${HOST_ROOT:-/opt/cloudandroid}/screenshots:/app/screenshots
+      - ${HOST_ROOT:-/opt/cloudandroid}/db:/app/db
+    networks:
+      - cloudandroid_net
+
+  frontend:
+    image: ${IMAGE_PREFIX:-ghcr.io/YOUR_GITHUB_USER/cloudandroidpalfrom}-frontend:${APP_TAG:-latest}
+    container_name: cloudandroid-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # 默认仅监听本机回环地址，推荐由 1Panel OpenResty 反向代理并提供 HTTPS (WebCodecs)
+      # 若需临时用 IP:8080 直接访问，可将环境变量 WEB_BIND_IP 设为 0.0.0.0
+      - "${WEB_BIND_IP:-127.0.0.1}:${WEB_HTTP_PORT:-8080}:80"
+    networks:
+      - cloudandroid_net
+
+networks:
+  cloudandroid_net:
+    name: cloudandroid_net
+    driver: bridge

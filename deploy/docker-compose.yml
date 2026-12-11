@@ -1,0 +1,60 @@
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: cloudandroid-backend
+    restart: unless-stopped
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32-chars-minimum}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-1440}
+      DEVICE_DRIVER: ${DEVICE_DRIVER:-redroid}
+      DOCKER_NETWORK: ${DOCKER_NETWORK:-cloudandroid_net}
+      DATABASE_URL: sqlite+aiosqlite:////app/db/cloudandroid.db
+      HOST_DATA_ROOT: ${DATA_ROOT:-/opt/cloudandroid/data}
+      DATA_ROOT: /app/phone_data
+      APKS_ROOT: /app/apks
+      SCREENSHOTS_ROOT: /app/screenshots
+      SCRCPY_SERVER_PATH: ${SCRCPY_SERVER_PATH:-/app/assets/scrcpy-server.jar}
+      SCRCPY_SERVER_VERSION: ${SCRCPY_SERVER_VERSION:-2.7}
+      REDROID_IMAGE_FULL: ${REDROID_IMAGE_FULL:-redroid/redroid:12.0.0_64only_mindthegapps_ndk_magisk}
+      REDROID_IMAGE_LITE: ${REDROID_IMAGE_LITE:-redroid/redroid:12.0.0_64only_ndk_magisk}
+      REDROID_IMAGE_VANILLA: ${REDROID_IMAGE_VANILLA:-redroid/redroid:12.0.0_64only-latest}
+      REDROID_DEFAULT_GPU_MODE: ${REDROID_DEFAULT_GPU_MODE:-guest}
+      REDROID_DEFAULT_WIDTH: ${REDROID_DEFAULT_WIDTH:-720}
+      REDROID_DEFAULT_HEIGHT: ${REDROID_DEFAULT_HEIGHT:-1280}
+      REDROID_DEFAULT_DPI: ${REDROID_DEFAULT_DPI:-320}
+      REDROID_DEFAULT_FPS: ${REDROID_DEFAULT_FPS:-20}
+      REDROID_DEFAULT_MEM_MB: ${REDROID_DEFAULT_MEM_MB:-2304}
+      REDROID_DEFAULT_CPU_CORES: ${REDROID_DEFAULT_CPU_CORES:-2.0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${DATA_ROOT:-/opt/cloudandroid/data}:/app/phone_data
+      - ${APKS_ROOT:-/opt/cloudandroid/apks}:/app/apks
+      - ${SCREENSHOTS_ROOT:-/opt/cloudandroid/screenshots}:/app/screenshots
+      - ${ASSETS_ROOT:-/opt/cloudandroid/assets}:/app/assets
+      - /opt/cloudandroid/db:/app/db
+    networks:
+      - cloudandroid_net
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: cloudandroid-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - cloudandroid_net
+
+networks:
+  cloudandroid_net:
+    name: ${DOCKER_NETWORK:-cloudandroid_net}
+    external: true
